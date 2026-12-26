@@ -3,170 +3,244 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gradient Perturbation → JPG</title>
+  <title>Mid-frequency DCT tool</title>
+  <meta name="claude:search" content="An image processing tool. Pick a photo, resample it, and shift the mid-frequency 8x8 DCT coefficients in its smooth areas, then preview and download the result as a JPG. Dark page with sliders for resample scale, gradient threshold, strength and JPEG quality." />
   <style>
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #f0f2f5; margin: 0; padding: 16px; max-width: 680px; margin-inline: auto; }
-    h1 { font-size: 1.2rem; margin: 0 0 6px; }
-    p.sub { color: #9aa3b2; font-size: 0.85rem; margin: 0 0 16px; }
     .card { background: #181b22; border: 1px solid #2a2f3a; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
     label { display: block; font-size: 0.85rem; color: #c7cedb; margin: 10px 0 4px; }
     input[type="file"], input[type="range"] { width: 100%; }
-    button { width: 100%; padding: 12px; border: none; border-radius: 10px; font-weight: 600; font-size: 0.95rem; cursor: pointer; background: #3b82f6; color: #fff; margin-top: 12px; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+    button { width: 100%; padding: 12px; border: none; border-radius: 10px; font-weight: 600; cursor: pointer; background: #3b82f6; color: #fff; margin-top: 12px; }
     button:disabled { background: #374151; cursor: not-allowed; }
-    button.secondary { background: #262b36; color: #e5e7eb; }
-    .panel { background: #111318; border: 1px solid #2a2f3a; border-radius: 10px; padding: 8px; text-align: center; }
-    .panel img { width: 100%; height: auto; border-radius: 6px; display: block; -webkit-touch-callout: default; user-select: auto; pointer-events: auto; }
+    img { width: 100%; height: auto; border-radius: 8px; display: block; margin-top: 8px; -webkit-touch-callout: default; }
     .meta { font-size: 0.8rem; color: #9aa3b2; margin-top: 6px; }
-    #status { font-size: 0.85rem; color: #60a5fa; margin-top: 8px; }
     .hidden { display: none; }
   </style>
 </head>
 <body>
-  <h1>Gradient Perturbation → JPG</h1>
-  <p class="sub">MATLAB/Octave <code>imgradientxy</code> edge mask + isotropic Gaussian noise, exported as Q85 JPG.</p>
-
   <div class="card">
-    <label for="fileInput" style="margin-top:0;">1. Select image</label>
+    <label for="fileInput" style="margin-top:0;">Image</label>
     <input type="file" id="fileInput" accept="image/*" />
-
-    <label for="thresh">Edge threshold (Gmag): <strong id="threshVal">0.10</strong></label>
-    <input type="range" id="thresh" min="0.02" max="0.50" step="0.01" value="0.10" />
-
-    <label for="sigma">Perturbation std: <strong id="sigmaVal">0.080</strong></label>
-    <input type="range" id="sigma" min="0.005" max="0.120" step="0.005" value="0.080" />
-
+    <label for="scale">Resample: <strong id="scaleVal">90%</strong></label>
+    <input type="range" id="scale" min="25" max="200" step="5" value="90" />
+    <label for="thresh">Smooth if gradient ≤ <strong id="threshVal">0.10</strong></label>
+    <input type="range" id="thresh" min="0.02" max="1.00" step="0.01" value="0.10" />
+    <label for="sigma">DCT strength (sigma): <strong id="sigmaVal">0.030</strong></label>
+    <input type="range" id="sigma" min="0.005" max="0.120" step="0.005" value="0.030" />
     <label for="jpgQ">JPEG Quality: <strong id="jpgQVal">85</strong></label>
     <input type="range" id="jpgQ" min="50" max="100" step="1" value="85" />
-
     <button id="runBtn" disabled>Run</button>
-    <div id="status">Choose an image to start.</div>
+    <div id="status" class="meta">Select an image.</div>
   </div>
 
   <div id="results" class="card hidden">
-    <div class="panel">
-      <div class="meta"><strong>Output (.jpg) — long-press to save</strong></div>
-      <img id="outImg" alt="Processed JPEG output" />
-      <div class="meta" id="outMeta">—</div>
-    </div>
+    <div class="meta"><strong>Preview (long-press to save)</strong></div>
+    <img id="outImg" alt="Output JPG preview" />
+    <div id="outMeta" class="meta"></div>
     <button id="downloadBtn">Download JPG</button>
-    <button id="shareBtn" class="secondary">Share / Save to Photos</button>
   </div>
 
   <script>
-    const fileInput = document.getElementById('fileInput');
-    const threshEl = document.getElementById('thresh');
-    const sigmaEl = document.getElementById('sigma');
-    const jpgQEl = document.getElementById('jpgQ');
-    const runBtn = document.getElementById('runBtn');
-    const statusEl = document.getElementById('status');
-    const resultsEl = document.getElementById('results');
-    const outImg = document.getElementById('outImg');
-    const outMeta = document.getElementById('outMeta');
-    const downloadBtn = document.getElementById('downloadBtn');
-    const shareBtn = document.getElementById('shareBtn');
+    const $ = (id) => document.getElementById(id);
+    let loadedImg = null, outUrl = null, outBlob = null;
 
-    let loadedImg = null, outputDataUrl = null, outputBlob = null;
+    $('scale').oninput = () => $('scaleVal').textContent = $('scale').value + '%';
+    $('thresh').oninput = () => $('threshVal').textContent = Number($('thresh').value).toFixed(2);
+    $('sigma').oninput = () => $('sigmaVal').textContent = Number($('sigma').value).toFixed(3);
+    $('jpgQ').oninput = () => $('jpgQVal').textContent = $('jpgQ').value;
 
-    threshEl.addEventListener('input', () => document.getElementById('threshVal').textContent = Number(threshEl.value).toFixed(2));
-    sigmaEl.addEventListener('input', () => document.getElementById('sigmaVal').textContent = Number(sigmaEl.value).toFixed(3));
-    jpgQEl.addEventListener('input', () => document.getElementById('jpgQVal').textContent = jpgQEl.value);
+    const N = 8;
 
-    function randn() {
-      let u = 0, v = 0;
-      while (u === 0) u = Math.random();
-      while (v === 0) v = Math.random();
-      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    // Orthonormal DCT-II matrix: C[u*8 + x]
+    const C = new Float64Array(N * N);
+    for (let u = 0; u < N; u++) {
+      for (let x = 0; x < N; x++) {
+        C[u * N + x] = (u === 0 ? Math.sqrt(1 / N) : Math.sqrt(2 / N)) *
+          Math.cos((2 * x + 1) * u * Math.PI / (2 * N));
+      }
     }
 
-    fileInput.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
+    // Mid-frequency band: the diagonals u + v = 4, 5, 6 (18 of the 64 coefficients)
+    const MID = [];
+    for (let v = 0; v < N; v++) {
+      for (let u = 0; u < N; u++) {
+        if (u + v >= 4 && u + v <= 6) MID.push(v * N + u);
+      }
+    }
+
+    // forward: F = C f C^T     inverse: f = C^T F C
+    function dct2(input, inverse) {
+      const tmp = new Float64Array(N * N), out = new Float64Array(N * N);
+      const m = (a, b) => inverse ? C[b * N + a] : C[a * N + b];
+      for (let i = 0; i < N; i++)
+        for (let j = 0; j < N; j++)
+          for (let k = 0; k < N; k++) tmp[i * N + j] += m(i, k) * input[k * N + j];
+      for (let i = 0; i < N; i++)
+        for (let j = 0; j < N; j++)
+          for (let k = 0; k < N; k++) out[i * N + j] += tmp[i * N + k] * m(j, k);
+      return out;
+    }
+
+    $('fileInput').onchange = (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
       const img = new Image();
       img.onload = () => {
         loadedImg = img;
-        runBtn.disabled = false;
-        statusEl.textContent = `Loaded ${img.naturalWidth}×${img.naturalHeight}.`;
+        $('runBtn').disabled = false;
+        $('status').textContent = `Loaded ${img.naturalWidth}×${img.naturalHeight}.`;
       };
-      img.src = URL.createObjectURL(file);
-    });
+      img.onerror = () => {
+        loadedImg = null;
+        $('runBtn').disabled = true;
+        $('status').textContent = 'This browser could not decode that image. Try a JPG or PNG.';
+      };
+      img.src = URL.createObjectURL(f);
+    };
 
-    runBtn.addEventListener('click', () => {
-      if (!loadedImg) return;
-      runBtn.disabled = true;
-      statusEl.textContent = 'Computing gradients…';
+    function processImage() {
+      const scale = parseInt($('scale').value, 10) / 100;
+      const w = Math.max(1, Math.round(loadedImg.naturalWidth * scale));
+      const h = Math.max(1, Math.round(loadedImg.naturalHeight * scale));
+      const thresh = parseFloat($('thresh').value);
+      const sigma = parseFloat($('sigma').value) * 255;
+      const q = parseInt($('jpgQ').value, 10) / 100;
 
-      setTimeout(() => {
-        const w = loadedImg.naturalWidth, h = loadedImg.naturalHeight;
-        const thresh = parseFloat(threshEl.value);
-        const sigma = parseFloat(sigmaEl.value) * 255;
-        const q = parseInt(jpgQEl.value, 10) / 100;
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      // JPEG has no alpha, so give transparent images a white background
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+      // Resample first, so the 8x8 grid below matches the final JPEG's grid
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(loadedImg, 0, 0, w, h);
 
-        const canvas = document.createElement('canvas');
-        canvas.width = w; canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(loadedImg, 0, 0, w, h);
-        const imgData = ctx.getImageData(0, 0, w, h);
-        const d = imgData.data;
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const src = new Uint8ClampedArray(imgData.data);
+      const dst = imgData.data;
 
-        const gray = new Float32Array(w * h);
-        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-          gray[p] = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      const gray = new Float32Array(w * h);
+      for (let i = 0, p = 0; i < src.length; i += 4, p++) {
+        gray[p] = (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) / 255;
+      }
+
+      const clampIdx = (v, max) => v < 0 ? 0 : (v >= max ? max - 1 : v);
+      const grad = new Float32Array(w * h);
+
+      for (let y = 0; y < h; y++) {
+        const ym = clampIdx(y - 1, h) * w, yc = y * w, yp = clampIdx(y + 1, h) * w;
+        for (let x = 0; x < w; x++) {
+          const xm = clampIdx(x - 1, w), xp = clampIdx(x + 1, w);
+          // Sobel weights on each side sum to 4, so /4 maps a full black-to-white edge to 1.0
+          const gx = (-gray[ym + xm] + gray[ym + xp] - 2 * gray[yc + xm] + 2 * gray[yc + xp] - gray[yp + xm] + gray[yp + xp]) / 4;
+          const gy = (-gray[ym + xm] - 2 * gray[ym + x] - gray[ym + xp] + gray[yp + xm] + 2 * gray[yp + x] + gray[yp + xp]) / 4;
+
+          grad[yc + x] = Math.hypot(gx, gy);
         }
+      }
 
-        const clamp = (v) => v < 0 ? 0 : (v > 255 ? 255 : v);
-        let masked = 0;
+      // Every changed coefficient moves by +amp or -amp. By Parseval, this amp makes
+      // the pixel-domain RMS change equal sigma in every block.
+      const amp = N * sigma / Math.sqrt(MID.length);
+      const block = new Float64Array(N * N);
+      let changed = 0;
 
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            const p = y * w + x;
-            const tl = gray[p - w - 1], tc = gray[p - w], tr = gray[p - w + 1];
-            const ml = gray[p - 1],                      mr = gray[p + 1];
-            const bl = gray[p + w - 1], bc = gray[p + w], br = gray[p + w + 1];
+      for (let by = 0; by < h; by += N) {
+        for (let bx = 0; bx < w; bx += N) {
+          let sum = 0;
+          for (let j = 0; j < N; j++) {
+            for (let i = 0; i < N; i++) {
+              // Repeat the last row/column when a block hangs off the image
+              const p = clampIdx(by + j, h) * w + clampIdx(bx + i, w);
+              block[j * N + i] = gray[p] * 255;
+              sum += grad[p];
+            }
+          }
+          if (sum / (N * N) > thresh) continue; // not smooth: leave untouched
 
-            // Matches Octave/MATLAB imgradientxy Sobel scale
-            const gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) / 8;
-            const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) / 8;
-            if (Math.hypot(gx, gy) > thresh) {
-              masked++;
-              const i = p * 4;
-              d[i]     = clamp(d[i]     + randn() * sigma);
-              d[i + 1] = clamp(d[i + 1] + randn() * sigma);
-              d[i + 2] = clamp(d[i + 2] + randn() * sigma);
+          const F = dct2(block, false);
+          for (const k of MID) F[k] += Math.random() < 0.5 ? -amp : amp;
+          const f = dct2(F, true);
+
+          for (let j = 0; j < N && by + j < h; j++) {
+            for (let i = 0; i < N && bx + i < w; i++) {
+              // Same change on R, G and B: brightness moves, color doesn't
+              const d = f[j * N + i] - block[j * N + i];
+              const o = ((by + j) * w + bx + i) * 4;
+              dst[o]     = src[o]     + d;
+              dst[o + 1] = src[o + 1] + d;
+              dst[o + 2] = src[o + 2] + d;
+              changed++;
             }
           }
         }
-
-        ctx.putImageData(imgData, 0, 0);
-        outputDataUrl = canvas.toDataURL('image/jpeg', q);
-        canvas.toBlob((blob) => {
-          outputBlob = blob;
-          outImg.src = outputDataUrl;
-          outMeta.textContent = `${w}×${h} • ${((masked / (w * h)) * 100).toFixed(1)}% masked • Q${jpgQEl.value} • ${(blob.size / 1024).toFixed(1)} KB`;
-          resultsEl.classList.remove('hidden');
-          statusEl.textContent = 'Done.';
-          runBtn.disabled = false;
-        }, 'image/jpeg', q);
-      }, 20);
-    });
-
-    downloadBtn.addEventListener('click', () => {
-      if (!outputDataUrl) return;
-      const a = document.createElement('a');
-      a.href = outputDataUrl;
-      a.download = 'gradient_submission.jpg';
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    });
-
-    shareBtn.addEventListener('click', async () => {
-      if (!outputBlob) return;
-      const file = new File([outputBlob], 'gradient_submission.jpg', { type: 'image/jpeg' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: 'Gradient Submission' });
-      } else {
-        window.open(outputDataUrl, '_blank');
       }
-    });
+
+      ctx.putImageData(imgData, 0, 0);
+      const pct = (100 * changed / (w * h)).toFixed(1);
+
+      canvas.toBlob((blob) => {
+        $('runBtn').disabled = false;
+        if (!blob) {
+          $('status').textContent = 'Export failed (image may exceed browser canvas limits).';
+          return;
+        }
+        if (outUrl) URL.revokeObjectURL(outUrl);
+        outBlob = blob;
+        outUrl = URL.createObjectURL(blob);
+        $('outImg').src = outUrl;
+        $('outMeta').textContent = `${w}×${h} • ${(blob.size / 1024).toFixed(1)} KB • DCT change on ${pct}% of pixels`;
+        $('results').classList.remove('hidden');
+        $('status').textContent = 'Done.';
+      }, 'image/jpeg', q);
+    }
+
+    $('runBtn').onclick = () => {
+      if (!loadedImg) return;
+      $('runBtn').disabled = true;
+      $('status').textContent = 'Processing…';
+      setTimeout(() => {
+        try {
+          processImage();
+        } catch (err) {
+          $('status').textContent = `Failed: ${err.message}`;
+          $('runBtn').disabled = false;
+        }
+      }, 20);
+    };
+
+    // On claude.ai, downloads go through the page's downloads capability.
+    // Opened as a plain file, a normal download link works.
+    let downloads = null;
+    if (window.claude?.use) {
+      $('downloadBtn').classList.add('hidden');
+      window.claude.use('downloads').then((d) => {
+        downloads = d;
+        if (d) $('downloadBtn').classList.remove('hidden');
+      }).catch(() => {});
+    }
+
+    $('downloadBtn').onclick = async () => {
+      if (!outUrl) return;
+      if (downloads) {
+        try {
+          await downloads.save({ filename: 'gradient_submission.jpg', data: outBlob });
+        } catch (err) {
+          $('status').textContent = 'Download was not completed.';
+        }
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = outUrl;
+      a.download = 'gradient_submission.jpg';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    };
   </script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>

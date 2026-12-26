@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Image-Derived Gradient Perturbation → JPG</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f1115;
+      color: #f0f2f5;
+      margin: 0;
+      padding: 16px;
+      max-width: 680px;
+      margin-inline: auto;
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 6px; }
+    p.sub { color: #9aa3b2; font-size: 0.85rem; margin: 0 0 16px; }
+    .card {
+      background: #181b22;
+      border: 1px solid #2a2f3a;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 0.85rem; color: #c7cedb; margin: 10px 0 4px; }
+    input[type="file"], input[type="range"] { width: 100%; }
+    button {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+      background: #3b82f6;
+      color: #fff;
+      margin-top: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+    button:disabled { background: #374151; cursor: not-allowed; }
+    button.secondary { background: #262b36; color: #e5e7eb; }
+    .panel {
+      background: #111318;
+      border: 1px solid #2a2f3a;
+      border-radius: 10px;
+      padding: 8px;
+      text-align: center;
+    }
+    .panel img {
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      display: block;
+      -webkit-touch-callout: default;
+      user-select: auto;
+      pointer-events: auto;
+    }
+    .meta { font-size: 0.8rem; color: #9aa3b2; margin-top: 6px; }
+    #status { font-size: 0.85rem; color: #60a5fa; margin-top: 8px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Gradient Perturbation → JPG</h1>
+  <p class="sub">100% local. Computes Sobel vectors &amp; local texture per pixel, applies directional perturbation, resamples 0.5×→2×, exports EXIF-stripped JPG.</p>
+
+  <div class="card">
+    <label for="fileInput" style="margin-top:0;">1. Select image</label>
+    <input type="file" id="fileInput" accept="image/*" />
+
+    <label for="edgeThresh">Gradient threshold: <strong id="edgeThreshVal">0.08</strong></label>
+    <input type="range" id="edgeThresh" min="0.01" max="0.40" step="0.01" value="0.08" />
+
+    <label for="gain">Gradient gain: <strong id="gainVal">0.06</strong></label>
+    <input type="range" id="gain" min="0.01" max="0.25" step="0.01" value="0.06" />
+
+    <label for="noiseStrength">Resample noise (×/255): <strong id="noiseStrengthVal">1.0</strong></label>
+    <input type="range" id="noiseStrength" min="0.0" max="4.0" step="0.5" value="1.0" />
+
+    <label for="jpgQ">JPEG Quality: <strong id="jpgQVal">0.80</strong></label>
+    <input type="range" id="jpgQ" min="0.50" max="1.00" step="0.01" value="0.80" />
+
+    <button id="runBtn" disabled>Process Image</button>
+    <div id="status">Choose an image to start.</div>
+  </div>
+
+  <div id="results" class="card hidden">
+    <div class="panel">
+      <div class="meta"><strong>Output (.jpg) — long-press to save</strong></div>
+      <img id="outImg" alt="Processed JPEG output" />
+      <div class="meta" id="outMeta">—</div>
+    </div>
+    <button id="downloadBtn">Download JPG</button>
+    <button id="shareBtn" class="secondary">Share / Save to Photos</button>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const edgeThreshEl = document.getElementById('edgeThresh');
+    const gainEl = document.getElementById('gain');
+    const noiseStrengthEl = document.getElementById('noiseStrength');
+    const jpgQEl = document.getElementById('jpgQ');
+    const runBtn = document.getElementById('runBtn');
+    const statusEl = document.getElementById('status');
+    const resultsEl = document.getElementById('results');
+    const outImg = document.getElementById('outImg');
+    const outMeta = document.getElementById('outMeta');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const shareBtn = document.getElementById('shareBtn');
+
+    let loadedImg = null;
+    let outputDataUrl = null;
+    let outputBlob = null;
+
+    const bindVal = (el, id, decimals) => {
+      const target = document.getElementById(id);
+      el.addEventListener('input', () => {
+        target.textContent = Number(el.value).toFixed(decimals);
+      });
+    };
+    bindVal(edgeThreshEl, 'edgeThreshVal', 2);
+    bindVal(gainEl, 'gainVal', 2);
+    bindVal(noiseStrengthEl, 'noiseStrengthVal', 1);
+    bindVal(jpgQEl, 'jpgQVal', 2);
+
+    function randn() {
+      let u = 0, v = 0;
+      while (u === 0) u = Math.random();
+      while (v === 0) v = Math.random();
+      return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    }
+
+    function addNoise(imgData, std) {
+      if (std <= 0) return;
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i]     = Math.max(0, Math.min(255, d[i]     + randn() * std * 255));
+        d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + randn() * std * 255));
+        d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + randn() * std * 255));
+      }
+    }
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        loadedImg = img;
+        runBtn.disabled = false;
+        statusEl.textContent = `Loaded ${img.naturalWidth}×${img.naturalHeight}. Ready.`;
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    runBtn.addEventListener('click', () => {
+      if (!loadedImg) return;
+      runBtn.disabled = true;
+      statusEl.textContent = 'Calculating image gradients…';
+
+      setTimeout(() => {
+        const w = loadedImg.naturalWidth;
+        const h = loadedImg.naturalHeight;
+        const edgeThresh = parseFloat(edgeThreshEl.value);
+        const gain = parseFloat(gainEl.value);
+        const noiseStd = parseFloat(noiseStrengthEl.value) / 255.0;
+        const jpgQ = parseFloat(jpgQEl.value);
+
+        const c1 = document.createElement('canvas');
+        c1.width = w;
+        c1.height = h;
+        const ctx1 = c1.getContext('2d');
+        ctx1.drawImage(loadedImg, 0, 0, w, h);
+        const imgData = ctx1.getImageData(0, 0, w, h);
+        const d = imgData.data;
+
+        // Per-channel luminance & grayscale buffer [0, 1]
+        const gray = new Float32Array(w * h);
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+          gray[p] = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255.0;
+        }
+
+        // Compute Sobel gradient magnitude, direction, and local 3x3 variance mask
+        const gmagArr = new Float32Array(w * h);
+        const gxArr = new Float32Array(w * h);
+        const gyArr = new Float32Array(w * h);
+        const varMask = new Float32Array(w * h);
+
+        let maxMag = 1e-6;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const p = y * w + x;
+            const tl = gray[p - w - 1], tc = gray[p - w], tr = gray[p - w + 1];
+            const ml = gray[p - 1],                      mr = gray[p + 1];
+            const bl = gray[p + w - 1], bc = gray[p + w], br = gray[p + w + 1];
+
+            const gx = (-tl + tr - 2 * ml + 2 * mr - bl + br) / 8.0;
+            const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) / 8.0;
+            const mag = Math.hypot(gx, gy);
+
+            gxArr[p] = gx;
+            gyArr[p] = gy;
+            gmagArr[p] = mag;
+            if (mag > maxMag) maxMag = mag;
+
+            const mean = (tl + tc + tr + ml + gray[p] + mr + bl + bc + br) / 9.0;
+            const variance =
+              ((tl - mean) ** 2 + (tc - mean) ** 2 + (tr - mean) ** 2 +
+               (ml - mean) ** 2 + (gray[p] - mean) ** 2 + (mr - mean) ** 2 +
+               (bl - mean) ** 2 + (bc - mean) ** 2 + (br - mean) ** 2) / 9.0;
+            varMask[p] = Math.min(1.0, Math.sqrt(variance) * 4.0);
+          }
+        }
+
+        // Apply gradient-derived perturbation (aligned with gradient vector + masked variance)
+        let activePixels = 0;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const p = y * w + x;
+            const mag = gmagArr[p];
+            if (mag <= edgeThresh) continue;
+
+            activePixels++;
+            const normMag = mag / maxMag;
+            const nx = gxArr[p] / (mag + 1e-6);
+            const ny = gyArr[p] / (mag + 1e-6);
+            // Suppress perturbation on near-black/near-white clipping zones
+            const i = p * 4;
+            const lumWeight = 1.0 - Math.abs((d[i] + d[i + 1] + d[i + 2]) / (3 * 255) - 0.5) * 1.4;
+            const weight = normMag * varMask[p] * Math.max(0.15, lumWeight) * gain * 255;
+
+            const dr = (nx * 0.7 + ny * 0.3) * weight;
+            const dg = (ny * 0.7 - nx * 0.3) * weight;
+            const db = (-nx * 0.5 - ny * 0.5) * weight;
+
+            d[i]     = Math.max(0, Math.min(255, d[i]     + dr));
+            d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + dg));
+            d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + db));
+          }
+        }
+
+        // Multi-scale resample pass (0.5x -> 2x -> original) with noise
+        addNoise(imgData, noiseStd);
+        ctx1.putImageData(imgData, 0, 0);
+
+        const dw = Math.max(1, Math.floor(w / 2));
+        const dh = Math.max(1, Math.floor(h / 2));
+        const cDown = document.createElement('canvas');
+        cDown.width = dw;
+        cDown.height = dh;
+        const ctxDown = cDown.getContext('2d');
+        ctxDown.imageSmoothingEnabled = true;
+        ctxDown.imageSmoothingQuality = 'high';
+        ctxDown.drawImage(c1, 0, 0, dw, dh);
+
+        const downData = ctxDown.getImageData(0, 0, dw, dh);
+        addNoise(downData, noiseStd);
+        ctxDown.putImageData(downData, 0, 0);
+
+        const cUp = document.createElement('canvas');
+        cUp.width = dw * 2;
+        cUp.height = dh * 2;
+        const ctxUp = cUp.getContext('2d');
+        ctxUp.imageSmoothingEnabled = true;
+        ctxUp.imageSmoothingQuality = 'high';
+        ctxUp.drawImage(cDown, 0, 0, cUp.width, cUp.height);
+
+        const cOut = document.createElement('canvas');
+        cOut.width = w;
+        cOut.height = h;
+        const ctxOut = cOut.getContext('2d');
+        ctxOut.imageSmoothingEnabled = true;
+        ctxOut.imageSmoothingQuality = 'high';
+        ctxOut.drawImage(cUp, 0, 0, w, h);
+
+        outputDataUrl = cOut.toDataURL('image/jpeg', jpgQ);
+        cOut.toBlob((blob) => {
+          outputBlob = blob;
+          const kb = blob ? (blob.size / 1024).toFixed(1) : '?';
+          const pct = ((activePixels / (w * h)) * 100).toFixed(1);
+          outImg.src = outputDataUrl;
+          outMeta.textContent = `${w}×${h} • ${pct}% gradient pixels • Q${Math.round(jpgQ * 100)} • ${kb} KB`;
+          resultsEl.classList.remove('hidden');
+          statusEl.textContent = 'Done. Long-press the image or tap Download JPG.';
+          runBtn.disabled = false;
+        }, 'image/jpeg', jpgQ);
+      }, 20);
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      if (!outputDataUrl) return;
+      const a = document.createElement('a');
+      a.href = outputDataUrl;
+      a.download = `IMG_${Math.floor(21000 + Math.random() * 8999)}.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    });
+
+    shareBtn.addEventListener('click', async () => {
+      if (!outputBlob) return;
+      const file = new File([outputBlob], `IMG_${Math.floor(21000 + Math.random() * 8999)}.jpg`, { type: 'image/jpeg' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'Processed JPG' });
+      } else {
+        window.open(outputDataUrl, '_blank');
+      }
+    });
+  </script>
+</body>
+</html>
